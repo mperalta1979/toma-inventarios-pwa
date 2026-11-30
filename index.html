@@ -15,6 +15,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="config.js"></script>
 <style>
 /* VOICE: sala de control de bodega, sobrio y directo, cifras primero
    IDEA: tablero de avance de una toma física — planilla de conteo con su barra de progreso
@@ -33,6 +37,7 @@ h1{font-size:clamp(28px,4vw,44px)}h2{font-size:clamp(22px,2.6vw,30px);margin-bot
 .bar{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;align-items:center}
 .btn{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1.5px solid currentColor;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:8px}
 .btn.pri{background:var(--bandInk);color:var(--band);border-color:var(--bandInk)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
 .btn.sm{min-height:36px;font-size:13px;padding:0 12px}
 .btn:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--org);outline-offset:2px}
 .status{font-size:13px;opacity:.9}
@@ -79,6 +84,19 @@ dialog::backdrop{background:#0b1726aa}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .3s;pointer-events:none;z-index:9}
 .toast.on{opacity:1}
 pre,.scroll{overflow-x:auto}
+body:not(.admin) .adm{display:none!important}
+.login{position:fixed;inset:0;z-index:20;background:var(--band);color:var(--bandInk);display:grid;place-items:center;padding:16px}
+.login[hidden]{display:none}
+.lcard{background:var(--bg);color:var(--ink);border-radius:18px;padding:28px;width:min(400px,100%);display:flex;flex-direction:column;gap:12px;box-shadow:0 20px 60px #0003}
+.lcard label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)}
+.lcard input{width:100%}
+.pw{display:flex;gap:6px}.pw input{flex:1}
+.err{color:var(--org);font-size:14px;min-height:20px;margin:0}
+.who{font-size:13px;opacity:.9;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.warn{border:2px solid var(--org);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.warn label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}.warn input{margin-top:4px;accent-color:var(--org)}
+.tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--org);color:#fff;margin-left:6px}
+input[type=email],input[type=password]{font:16px Inter,sans-serif;min-height:44px;padding:0 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink)}
 @media (prefers-reduced-motion:reduce){.meter i{transition:none}}
 @media(max-width:860px){.hero,.grid2{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}}
@@ -86,15 +104,24 @@ pre,.scroll{overflow-x:auto}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
 <body>
+<div class="login" id="login"><form class="lcard" id="lForm">
+  <h2>Control de toma de inventarios</h2>
+  <p class="note" id="lMsg">Ingresa con tu correo y clave.</p>
+  <label>Correo<input type="email" id="lMail" autocomplete="username" required></label>
+  <label>Clave<span class="pw"><input type="password" id="lPass" autocomplete="current-password" required><button type="button" class="btn sm" id="lEye" aria-label="Mostrar u ocultar clave">Ver</button></span></label>
+  <p class="err" id="lErr"></p>
+  <button class="btn pri" id="lBtn" style="background:var(--ink);color:var(--bg);border-color:var(--ink);justify-content:center">Entrar</button>
+</form></div>
 <header class="band top"><div class="wrap">
   <h1 id="titulo">Control de toma de inventarios</h1>
+  <div class="who"><span id="who"></span><button class="btn sm" id="bSalir" type="button">Salir</button></div>
   <p class="sub" id="subt">Carga el maestro de códigos (Query Stock B2 y B7) y luego cada archivo de toma a medida que se realiza.</p>
   <div class="bar">
-    <button class="btn pri" id="bTomas">+ Subir toma(s) de inventario</button>
-    <button class="btn" id="bMaestro">Cargar / actualizar maestro</button>
+    <button class="btn pri adm" id="bTomas">+ Subir toma(s) de inventario</button>
+    <button class="btn adm" id="bMaestro">Cargar / actualizar maestro</button>
     <button class="btn sm" id="bInstall" hidden>Instalar app</button>
-    <button class="btn sm" id="bBackup">Descargar respaldo</button>
-    <button class="btn sm" id="bRestore">Restaurar respaldo</button>
+    <button class="btn sm adm" id="bBackup">Descargar respaldo</button>
+    <button class="btn sm adm" id="bRestore">Restaurar respaldo</button>
     <span class="status" id="mStatus"></span>
   </div>
   <input type="file" id="fMaestro" accept=".xlsx,.xls,.csv" hidden>
@@ -120,7 +147,7 @@ pre,.scroll{overflow-x:auto}
 
 <section class="band"><div class="wrap">
   <h2>Grupos a controlar</h2>
-  <p class="note">Solo códigos <b>activos</b> del maestro. Desmarca los grupos que no se inventarían; la selección queda guardada.</p>
+  <p class="note">Solo códigos <b>activos</b> del maestro. <span class="adm">Desmarca los grupos que no se inventarían; tu selección queda guardada para todos los usuarios.</span><span id="excNote"></span></p>
   <div class="tools"><button class="btn sm" id="gAll">Marcar todos</button><button class="btn sm" id="gNone">Desmarcar todos</button><button class="btn sm" id="gTaken">Solo grupos con tomas</button></div>
   <div class="chips" id="chips"><div class="empty">Carga el maestro para ver los grupos.</div></div>
 </div></section>
@@ -176,6 +203,8 @@ pre,.scroll{overflow-x:auto}
   <h3 id="dlgT">Confirmar toma</h3>
   <p class="note" id="dlgInfo"></p>
   <div class="map" id="dlgMap"></div>
+  <div id="dlgAlert"></div>
+  <div id="dlgWarn"></div>
   <div class="prev" id="dlgPrev"></div>
   <p class="note" id="dlgStats"></p>
   <div class="bar" style="margin-top:4px;justify-content:flex-end">
@@ -200,8 +229,9 @@ const num=v=>{if(v==null||v==='')return null;if(typeof v==='number')return v;let
 const toast=m=>{const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2600)};
 
 let S={maestro:null,tomas:[],excl:['MATERIAS PRIMAS']};
-try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('No se pudo guardar en este navegador; usa "Descargar respaldo".')}};
+let ADMIN=false,EXCL_LOCAL=false,db=null,auth=null,unsubs=[];
+const tomaId=n=>String(n).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9._-]/g,'_').replace(/^\.+/,'_').slice(0,140)||('toma_'+Date.now());
+const saveExcl=()=>{if(ADMIN){db.doc('app/estado').set({excl:S.excl},{merge:true}).catch(e=>toast('No se pudo guardar: '+e.code))}else{if(!EXCL_LOCAL)toast('Este cambio es solo para tu vista');EXCL_LOCAL=true}};
 
 /* ---------- lectura de Excel ---------- */
 const readWB=file=>new Promise((res,rej)=>{const r=new FileReader();r.onload=e=>{try{res(XLSX.read(new Uint8Array(e.target.result),{type:'array',cellDates:true}))}catch(err){rej(err)}};r.onerror=rej;r.readAsArrayBuffer(file)});
@@ -230,12 +260,10 @@ function parseMaestro(wb){
   throw new Error('No encontré columnas "Codigo" y "Activo" en el archivo.');
 }
 
-function analyzeSheet(rows){
-  for(let i=0;i<Math.min(20,rows.length);i++){
+function analyzeSheet(rows,M){
+  const mk=(i,ic)=>{
     const raw=rows[i]||[];const h=raw.map(nrm);
-    const ic=h.findIndex(x=>x.includes('cod')&&!/bodega|grupo|medida|sub|barra/.test(x));
-    if(ic<0)continue;
-    const width=Math.max(...rows.slice(i,i+60).map(r=>(r||[]).length));
+    const width=Math.max(1,...rows.slice(Math.max(i,0),i+60).map(r=>(r||[]).length));
     const find=re=>h.findIndex((x,k)=>k!==ic&&re.test(x));
     const ip=find(/producto|descrip|nombre|detalle/);
     const is=find(/stock|disponible|sistema|saldo|teorico|existencia/);
@@ -243,9 +271,23 @@ function analyzeSheet(rows){
     const io=find(/costo ?unit|costo|precio/);
     const data=rows.slice(i+1).filter(r=>r&&/\d/.test(ck(r[ic]))&&!/bodega|total/i.test(String(r[ic])));
     if(ii<0&&is>=0){for(let k=is+1;k<width;k++){if(h[k])continue;const nums=data.filter(r=>typeof r[k]==='number').length;if(data.length&&nums/data.length>=.5){ii=k;break}}}
-    return{hdr:i,ic,ip,is,ii,io,width,heads:Array.from({length:width},(_,k)=>String(raw[k]??'').trim()),n:data.length};
+    const top=nrm(rows.slice(0,Math.max(i,0)+1).map(r=>(r||[]).join(' ')).join(' '));
+    const report=/informe de stock/.test(top)||(h.some(x=>x.startsWith('cod. bodega')||x==='cod bodega')&&h.some(x=>x.startsWith('stock total')));
+    return{hdr:i,ic,ip,is,ii,io,width,report,heads:Array.from({length:width},(_,k)=>String(raw[k]??'').trim()),n:data.length};
+  };
+  // 1) por título de columna
+  for(let i=0;i<Math.min(20,rows.length);i++){
+    const h=(rows[i]||[]).map(nrm);
+    const ic=h.findIndex(x=>x.includes('cod')&&!/bodega|grupo|medida|sub|barra/.test(x));
+    if(ic>=0)return mk(i,ic);
   }
-  return null;
+  // 2) sin título: busca la columna cuyos valores son códigos del maestro
+  const sample=rows.slice(0,80);const W=Math.max(0,...sample.map(r=>(r||[]).length));let best=-1,bn=0;
+  const isCode=v=>{const c=ck(v);return c&&(M&&M.map.size?M.map.has(c)||M.inact.has(c):/^\d{5,}/.test(c))};
+  for(let k=0;k<W;k++){const n=sample.filter(r=>r&&isCode(r[k])).length;if(n>bn){bn=n;best=k}}
+  if(best<0||bn<3)return null;
+  const first=rows.findIndex(r=>r&&isCode(r[best]));
+  return mk(first-1,best);
 }
 
 function extractToma(rows,m){
@@ -269,16 +311,17 @@ const today=()=>{const d=new Date();return`${d.getFullYear()}-${String(d.getMont
 /* ---------- diálogo de confirmación por archivo ---------- */
 function confirmFile(file,wb){
   return new Promise(resolve=>{
-    const sheets=wb.SheetNames.map(n=>{const rows=rowsOf(wb.Sheets[n]);return{n,rows,m:analyzeSheet(rows)}}).filter(s=>s.m);
+    const sheets=wb.SheetNames.map(n=>{const rows=rowsOf(wb.Sheets[n]);return{n,rows,m:analyzeSheet(rows,master())}}).filter(s=>s.m);
     if(!sheets.length){toast(`"${file.name}": no encontré una columna de código.`);return resolve(null)}
-    sheets.sort((a,b)=>((b.m.ii>=0)-(a.m.ii>=0))||(a.m.n-b.m.n));
-    let cur=sheets[0];const m=()=>cur.m;
+    sheets.sort((a,b)=>((a.m.report?1:0)-(b.m.report?1:0))||((b.m.ii>=0)-(a.m.ii>=0))||(a.m.n-b.m.n));
+    let cur=sheets[0];const m=()=>cur.m;let modoSel=null;
+    const prevMap=new Map();for(const t of [...S.tomas].filter(t=>t.nombre!==file.name).sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.cargado.localeCompare(b.cargado)))for(const f of t.filas){const p=prevMap.get(f[0]);prevMap.set(f[0],{fecha:t.fecha,nombre:t.nombre,b:p&&t.modo==='suma'?[...new Set((p.b+'+'+f[5]).split('+'))].join('+'):f[5]})}
     const fecha=dateFromName(file.name)||today();
     $('dlgT').textContent='Confirmar toma: '+file.name;
     $('dlgInfo').textContent='Revisa que las columnas detectadas sean las correctas. El conteo físico es obligatorio para calcular diferencias; sin él solo cuenta para cobertura.';
     const opt=(sel)=>`<option value="-1">— ninguna —</option>`+m().heads.map((h,k)=>`<option value="${k}" ${k===sel?'selected':''}>${esc(XLSX.utils.encode_col(k))}: ${esc(h||'(sin título)')}</option>`).join('');
     const draw=()=>{
-      $('dlgMap').innerHTML=`<label>Hoja<select id="mSh">${sheets.map((s,k)=>`<option value="${k}" ${s===cur?'selected':''}>${esc(s.n)} (${s.m.n} filas)</option>`).join('')}</select></label>
+      $('dlgMap').innerHTML=`<label>Hoja<select id="mSh">${sheets.map((s,k)=>`<option value="${k}" ${s===cur?'selected':''}>${esc(s.n)} (${s.m.n} filas)${s.m.report?' · informe de stock':''}</option>`).join('')}</select></label>
       <label>Fecha de la toma<input type="date" id="mF" value="${fecha}"></label>
       <label>Código<select id="mC">${opt(m().ic)}</select></label>
       <label>Producto<select id="mP">${opt(m().ip)}</select></label>
@@ -295,10 +338,31 @@ function confirmFile(file,wb){
       $('dlgPrev').innerHTML=`<table><thead><tr><th>Código</th><th>Producto</th><th>Bod.</th><th class="n">Stock</th><th class="n">Conteo</th><th class="n">Dif</th></tr></thead><tbody>${rows.slice(0,8).map(r=>`<tr><td>${esc(r.c)}</td><td>${esc(r.d)}</td><td>${esc(r.b.join('+'))}</td><td class="n">${fN(r.st,2)}</td><td class="n">${fN(r.ct,2)}</td><td class="n">${r.st!=null&&r.ct!=null?fN(r.ct-r.st,2):'–'}</td></tr>`).join('')}</tbody></table>`;
       $('dlgStats').textContent=`${rows.length} códigos únicos en la hoja · ${M.map.size?enM+' activos en el maestro':'(sin maestro cargado)'}${cur.m.ii<0?' · sin columna de conteo':''}`;
       cur.rows_=rows;
+      const al=[];let block=false;
+      if(cur.m.report){block=true;al.push(`<b>Esta hoja es el informe de stock del sistema (${fN(rows.length)} códigos), no una toma.</b> Si la cargas, todos esos códigos quedarán como tomados. Elige la hoja de conteo en "Hoja".`)}
+      const wc=rows.filter(r=>r.ct!=null);
+      if(cur.m.ii<0)al.push('Esta hoja no tiene columna de conteo: solo suma cobertura y no cambia las diferencias de tomas anteriores.');
+      else if(wc.length>=5){const fr=new Map();wc.forEach(r=>fr.set(r.ct,(fr.get(r.ct)||0)+1));const[v,n]=[...fr.entries()].sort((a,b)=>b[1]-a[1])[0];
+        if(n/wc.length>=.8){block=true;al.push(`<b>El ${fP(n/wc.length)} de los conteos vale ${fN(v,2)}.</b> Parece que "Conteo físico" no es la columna correcta; revísala.`)}
+        const ws=wc.filter(r=>(r.st||0)>0);const m100=ws.filter(r=>r.ct/r.st<.1).length;
+        if(ws.length>=5&&m100/ws.length>=.5){block=true;al.push(`<b>${fN(m100)} de ${fN(ws.length)} códigos quedan con diferencia cercana a −100%.</b> Revisa las columnas de stock y conteo.`)}}
+      $('dlgAlert').innerHTML=al.length?`<div class="warn">${al.map(x=>`<span>${x}</span>`).join('')}${block?'<label><input type="checkbox" id="mForce"><span>Revisé y quiero cargarla igual</span></label>':''}</div>`:'';
+      $('dlgOk').disabled=block;if(block)$('mForce').onchange=e=>{$('dlgOk').disabled=!e.target.checked};
+      const ov=rows.filter(r=>prevMap.has(r.c));
+      if(!ov.length){$('dlgWarn').innerHTML='';cur.modo='reemplazo';return}
+      const disj=ov.every(r=>{const pb=prevMap.get(r.c).b.split('+');return!r.b.some(x=>pb.includes(x))});
+      const modo=modoSel||(disj?'suma':'reemplazo');cur.modo=modo;
+      const fs=[...new Set(ov.map(r=>prevMap.get(r.c).fecha))].sort().map(fD).join(', ');
+      $('dlgWarn').innerHTML=`<div class="warn"><b>Atención: ${fN(ov.length)} de ${fN(rows.length)} códigos de este archivo ya fueron tomados (${esc(fs)}).</b><span>¿Cómo los trato?</span>
+        <label><input type="radio" name="mModo" value="reemplazo" ${modo==='reemplazo'?'checked':''}><span><b>Reconteo:</b> reemplaza el conteo anterior de esos códigos.</span></label>
+        <label><input type="radio" name="mModo" value="suma" ${modo==='suma'?'checked':''}><span><b>Complemento de otra bodega:</b> se suma al conteo anterior (stock, conteo y diferencia).</span></label>
+        <span class="note">${disj?'Las bodegas no se repiten, por eso sugiero sumar.':'Hay bodegas que se repiten, por eso sugiero reconteo.'}</span>
+        <details><summary class="note" style="cursor:pointer">Ver los ${fN(ov.length)} códigos</summary><div class="prev" style="margin-top:6px"><table><thead><tr><th>Código</th><th>Producto</th><th>Toma anterior</th><th>Bod. anterior</th><th>Bod. nueva</th></tr></thead><tbody>${ov.map(r=>{const p=prevMap.get(r.c);return`<tr><td>${esc(r.c)}</td><td>${esc(r.d)}</td><td>${fD(p.fecha)} · ${esc(p.nombre)}</td><td>${esc(p.b)}</td><td>${esc(r.b.join('+'))}</td></tr>`}).join('')}</tbody></table></div></details></div>`;
+      document.querySelectorAll('[name=mModo]').forEach(x=>x.onchange=e=>{modoSel=e.target.value;cur.modo=modoSel});
     };
     draw();
     const dlg=$('dlg');
-    dlg.onclose=()=>{if(dlg.returnValue==='ok'){resolve({id:Date.now()+Math.random(),nombre:file.name,hoja:cur.n,fecha:$('mF').value||fecha,cargado:new Date().toISOString(),filas:cur.rows_.map(r=>[r.c,r.d,r.st,r.ct,r.co,r.b.join('+')])})}else resolve(null)};
+    dlg.onclose=()=>{if(dlg.returnValue==='ok'){resolve({id:tomaId(file.name),nombre:file.name,hoja:cur.n,fecha:$('mF').value||fecha,cargado:new Date().toISOString(),modo:cur.modo||'reemplazo',filas:cur.rows_.map(r=>[r.c,r.d,r.st,r.ct,r.co,r.b.join('+')])})}else resolve(null)};
     dlg.returnValue='';dlg.showModal();
   });
 }
@@ -325,8 +389,10 @@ function compute(){
     for(const f of t.filas){const[c,d,st,ct,co,b]=f;
       if(!uniSet.has(c)){if(!fuera.has(c))fuera.set(c,{c,d,t:t.nombre,why:M.map.has(c)?'Grupo desmarcado ('+M.map.get(c).g+')':M.inact.has(c)?'Inactivo':'No existe en maestro'});continue}
       enU++;if(!first.has(c)){first.set(c,t.fecha);nuevos++}
-      times.set(c,(times.get(c)||0)+1);
-      last.set(c,{c,st,ct,co,b,fecha:t.fecha,toma:t.nombre,dDoc:d})}
+      const prev=last.get(c);const sumN=(a,b)=>a==null&&b==null?null:(a||0)+(b||0);
+      if(t.modo==='suma'&&prev){last.set(c,{c,st:sumN(prev.st,st),ct:sumN(prev.ct,ct),co:prev.co??co,b:[...new Set((prev.b+'+'+b).split('+').filter(Boolean))].join('+'),fecha:t.fecha,toma:prev.toma+' + '+t.nombre,dDoc:prev.dDoc||d})}
+      else if(ct==null&&prev&&prev.ct!=null){/* toma sin conteo: mantiene la diferencia de la toma anterior */}
+      else{if(prev&&ct!=null)times.set(c,(times.get(c)||1)+1);else if(!prev)times.set(c,1);last.set(c,{c,st,ct,co,b,fecha:t.fecha,toma:t.nombre,dDoc:d})}}
     perToma.set(t.id,{enU,nuevos})}
   const det=[...last.values()].map(x=>{const m=M.map.get(x.c);const dif=x.st!=null&&x.ct!=null?x.ct-x.st:null;
     return{...x,d:m.d||x.dDoc,g:m.g,sg:m.sg,um:m.um,dif,pct:dif!=null&&x.st?dif/Math.abs(x.st):(dif?1:0),val:dif!=null&&x.co!=null?dif*x.co:null,rec:times.get(x.c)>1}});
@@ -412,10 +478,10 @@ function renderChips(){
   const gs=[...M.grupos.entries()].sort((a,b)=>b[1]-a[1]);const ex=new Set(S.excl);
   $('chips').innerHTML=gs.map(([g,n])=>`<label class="chip ${ex.has(g)?'off':''}"><input type="checkbox" data-g="${esc(g)}" ${ex.has(g)?'':'checked'}>${esc(g)} <small>${fN(n)}${taken.has(g)?' · con tomas':''}</small></label>`).join('');
 }
-$('chips').addEventListener('change',e=>{const g=e.target.dataset.g;if(g==null)return;const s=new Set(S.excl);e.target.checked?s.delete(g):s.add(g);S.excl=[...s];save();render()});
-$('gAll').onclick=()=>{S.excl=[];save();render()};
-$('gNone').onclick=()=>{S.excl=[...master().grupos.keys()];save();render()};
-$('gTaken').onclick=()=>{const M=master();const t=new Set();for(const x of S.tomas)for(const f of x.filas){const m=M.map.get(f[0]);if(m)t.add(m.g)}S.excl=[...M.grupos.keys()].filter(g=>!t.has(g));save();render()};
+$('chips').addEventListener('change',e=>{const g=e.target.dataset.g;if(g==null)return;const s=new Set(S.excl);e.target.checked?s.delete(g):s.add(g);S.excl=[...s];saveExcl();render()});
+$('gAll').onclick=()=>{S.excl=[];saveExcl();render()};
+$('gNone').onclick=()=>{S.excl=[...master().grupos.keys()];saveExcl();render()};
+$('gTaken').onclick=()=>{const M=master();const t=new Set();for(const x of S.tomas)for(const f of x.filas){const m=M.map.get(f[0]);if(m)t.add(m.g)}S.excl=[...M.grupos.keys()].filter(g=>!t.has(g));saveExcl();render()};
 
 function renderCob(){
   const G=[...R.G].sort((a,b)=>{const k=sortCob.k;const va=a[k]??'',vb=b[k]??'';return(typeof va==='string'?va.localeCompare(vb):va-vb)*sortCob.d});
@@ -457,13 +523,13 @@ $('pGrupo').onchange=renderPend;$('pStock').onchange=renderPend;$('pBus').oninpu
 function renderTomas(){
   const ts=[...R.tomas].reverse();
   $('tTomas').innerHTML=`<thead><tr><th>Fecha</th><th>Archivo</th><th class="n">Códigos</th><th class="n">En control</th><th class="n">Nuevos</th><th class="n">Dif. $ neta</th><th></th></tr></thead><tbody>${ts.map(t=>{const p=R.perToma.get(t.id)||{};const v=t.filas.reduce((s,f)=>s+(f[2]!=null&&f[3]!=null&&f[4]!=null?(f[3]-f[2])*f[4]:0),0);
-    return`<tr><td>${fD(t.fecha)}</td><td>${esc(t.nombre)}<div class="note">hoja ${esc(t.hoja)}</div></td><td class="n">${fN(t.filas.length)}</td><td class="n">${fN(p.enU)}</td><td class="n">${fN(p.nuevos)}</td><td class="n ${v<0?'neg':''}">${f$(v)}</td><td><button class="btn sm" data-del="${t.id}">Quitar</button></td></tr>`}).join('')||'<tr><td colspan="7"><div class="empty">Aún no hay tomas. Usa "Subir toma(s) de inventario".</div></td></tr>'}</tbody>`;
+    return`<tr><td>${fD(t.fecha)}</td><td>${esc(t.nombre)}${t.modo==='suma'?'<span class="tag">Complemento</span>':''}<div class="note">hoja ${esc(t.hoja)}</div></td><td class="n">${fN(t.filas.length)}</td><td class="n">${fN(p.enU)}</td><td class="n">${fN(p.nuevos)}</td><td class="n ${v<0?'neg':''}">${f$(v)}</td><td><button class="btn sm adm" data-del="${esc(t.id)}">Quitar</button></td></tr>`}).join('')||'<tr><td colspan="7"><div class="empty">Aún no hay tomas. Usa "Subir toma(s) de inventario".</div></td></tr>'}</tbody>`;
   $('tFuera').innerHTML=`<thead><tr><th>Código</th><th>Producto</th><th>Motivo</th><th>Archivo</th></tr></thead><tbody>${R.fuera.map(x=>`<tr><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.why)}</td><td>${esc(x.t)}</td></tr>`).join('')||'<tr><td colspan="4" class="note">Ninguno.</td></tr>'}</tbody>`;
 }
 let pendingDel=null;
-$('tTomas').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;const id=+b.dataset.del;
+$('tTomas').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;const id=b.dataset.del;
   if(pendingDel!==id){pendingDel=id;b.textContent='¿Confirmar?';b.style.color='var(--org)';setTimeout(()=>{if(pendingDel===id){pendingDel=null;renderTomas()}},3000);return}
-  S.tomas=S.tomas.filter(t=>t.id!==id);pendingDel=null;save();render();toast('Toma eliminada')});
+  pendingDel=null;db.collection('tomas').doc(id).delete().then(()=>toast('Toma eliminada')).catch(e=>toast('No se pudo eliminar: '+e.code))});
 
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===b));for(const t of['cob','dif','pend','tomas'])$('t-'+t).hidden=t!==b.dataset.t});
 
@@ -476,17 +542,73 @@ $('dCopy').onclick=()=>copy(difCols());$('dXls').onclick=()=>xls(difCols(),`Dife
 $('pCopy').onclick=()=>copy(pendCols());$('pXls').onclick=()=>xls(pendCols(),`Codigos_pendientes_${today()}.xlsx`);
 $('bBackup').onclick=()=>{try{const b=new Blob([JSON.stringify(S)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`respaldo_toma_inventarios_${today()}.json`;document.body.appendChild(a);a.click();a.remove()}catch(e){toast('Descarga bloqueada aquí')}};
 $('bRestore').onclick=()=>$('fRestore').click();
-$('fRestore').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const d=JSON.parse(await f.text());if(!('tomas'in d))throw 0;S=Object.assign({maestro:null,tomas:[],excl:[]},d);save();render();toast('Respaldo restaurado')}catch(err){toast('El archivo no es un respaldo válido')}};
+$('fRestore').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!ADMIN)return;
+  try{const d=JSON.parse(await f.text());if(!('tomas'in d))throw new Error('formato');
+    toast('Restaurando respaldo…');
+    if(d.maestro&&d.maestro.act)await writeMaestro(d.maestro);
+    for(const t of d.tomas)await writeToma({...t,id:tomaId(t.nombre),modo:t.modo||'reemplazo'});
+    if(Array.isArray(d.excl))await db.doc('app/estado').set({excl:d.excl},{merge:true});
+    toast(`Respaldo restaurado: ${d.tomas.length} toma(s)`)}catch(err){toast('No se pudo restaurar: '+(err.code||err.message))}};
 
-/* ---------- cargas ---------- */
+/* ---------- Firebase: lectura y escritura ---------- */
+const CH=700000;
+async function writeMaestro(m){
+  const str=JSON.stringify({act:m.act,inact:m.inact||[]});const n=Math.ceil(str.length/CH);const ver=Date.now();
+  const batch=db.batch();for(let i=0;i<n;i++)batch.set(db.doc('maestro/c'+i),{d:str.slice(i*CH,(i+1)*CH),ver});
+  await batch.commit();
+  await db.doc('app/estado').set({maestro:{nombre:m.nombre,cargado:m.cargado||new Date().toISOString(),ver,chunks:n,nAct:m.act.length}},{merge:true});
+}
+async function writeToma(t){
+  const filas=JSON.stringify(t.filas);if(filas.length>950000)throw new Error('El archivo '+t.nombre+' es demasiado grande para una sola toma; divídelo en dos.');
+  await db.collection('tomas').doc(t.id).set({nombre:t.nombre,hoja:t.hoja||'',fecha:t.fecha,cargado:t.cargado,modo:t.modo||'reemplazo',n:t.filas.length,filas});
+}
+async function loadMaestro(meta){
+  try{const c=JSON.parse(localStorage.getItem('tinv_maestro')||'null');if(c&&c.ver===meta.ver)return{...c.data,nombre:meta.nombre,cargado:meta.cargado,ver:meta.ver}}catch(e){}
+  const docs=await Promise.all(Array.from({length:meta.chunks},(_,i)=>db.doc('maestro/c'+i).get()));
+  const data=JSON.parse(docs.map(d=>d.data().d).join(''));
+  try{localStorage.setItem('tinv_maestro',JSON.stringify({ver:meta.ver,data}))}catch(e){}
+  return{...data,nombre:meta.nombre,cargado:meta.cargado,ver:meta.ver};
+}
+function startListeners(){
+  unsubs.push(db.doc('app/estado').onSnapshot(async snap=>{const d=snap.data()||{};
+    if(ADMIN||!EXCL_LOCAL)S.excl=d.excl||['MATERIAS PRIMAS'];
+    if(!d.maestro)S.maestro=null;
+    else if(!S.maestro||S.maestro.ver!==d.maestro.ver){$('mStatus').textContent='Cargando maestro…';try{S.maestro=await loadMaestro(d.maestro)}catch(e){toast('No se pudo leer el maestro: '+(e.code||e.message))}}
+    render()},e=>toast('Sin permiso de lectura: '+e.code)));
+  unsubs.push(db.collection('tomas').onSnapshot(qs=>{S.tomas=qs.docs.map(doc=>{const x=doc.data();let filas=[];try{filas=JSON.parse(x.filas||'[]')}catch(e){}return{id:doc.id,nombre:x.nombre,hoja:x.hoja,fecha:x.fecha,cargado:x.cargado||'',modo:x.modo||'reemplazo',filas}});render()},e=>toast('Sin permiso de lectura: '+e.code)));
+}
+
+/* ---------- cargas (solo administrador) ---------- */
 $('bMaestro').onclick=()=>$('fMaestro').click();
-$('fMaestro').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;$('mStatus').textContent='Leyendo maestro…';
-  try{const wb=await readWB(f);const{act,inact}=parseMaestro(wb);S.maestro={nombre:f.name,cargado:new Date().toISOString(),act,inact};save();render();toast(`Maestro actualizado: ${fN(act.length)} códigos activos`)}catch(err){toast(err.message||'No se pudo leer el maestro');render()}};
+$('fMaestro').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!ADMIN)return;$('mStatus').textContent='Leyendo maestro…';
+  try{const wb=await readWB(f);const{act,inact}=parseMaestro(wb);$('mStatus').textContent='Guardando maestro en línea…';await writeMaestro({nombre:f.name,cargado:new Date().toISOString(),act,inact});toast(`Maestro actualizado para todos: ${fN(act.length)} códigos activos`)}catch(err){toast(err.code?'No se pudo guardar: '+err.code:(err.message||'No se pudo leer el maestro'));render()}};
 $('bTomas').onclick=()=>{if(!S.maestro)toast('Primero carga el maestro de códigos');$('fTomas').click()};
-$('fTomas').onchange=async e=>{const files=[...e.target.files];e.target.value='';let n=0;
-  for(const f of files){try{const wb=await readWB(f);const t=await confirmFile(f,wb);if(t){S.tomas=S.tomas.filter(x=>x.nombre!==t.nombre);S.tomas.push(t);n++;save();render()}}catch(err){toast(`No se pudo leer ${f.name}`)}}
-  if(n)toast(`${n} toma(s) cargadas`)};
+$('fTomas').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!ADMIN)return;let n=0;
+  for(const f of files){try{const wb=await readWB(f);const t=await confirmFile(f,wb);if(t){await writeToma(t);n++}}catch(err){toast(err.code?'No se pudo guardar: '+err.code:(err.message||`No se pudo leer ${f.name}`))}}
+  if(n)toast(`${n} toma(s) guardadas en línea`)};
 
+/* ---------- acceso ---------- */
+const cfg=window.FIREBASE_CONFIG,ADMIN_EMAIL=String(window.ADMIN_EMAIL||'').trim().toLowerCase();
+$('lEye').onclick=()=>{const p=$('lPass');p.type=p.type==='password'?'text':'password';$('lEye').textContent=p.type==='password'?'Ver':'Ocultar'};
+$('bSalir').onclick=()=>auth&&auth.signOut();
+if(typeof firebase==='undefined'){$('lMsg').textContent='No se pudo cargar Firebase. Revisa tu conexión a internet y recarga.';$('lBtn').disabled=true}
+else if(!cfg||!cfg.apiKey||/PEGA/i.test(cfg.apiKey)){$('lMsg').textContent='Falta configurar Firebase: completa el archivo config.js del repositorio.';$('lBtn').disabled=true}
+else{
+  firebase.initializeApp(cfg);auth=firebase.auth();db=firebase.firestore();
+  db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
+  $('lForm').onsubmit=async e=>{e.preventDefault();$('lErr').textContent='';$('lBtn').disabled=true;
+    try{await auth.signInWithEmailAndPassword($('lMail').value.trim(),$('lPass').value)}
+    catch(err){$('lErr').textContent=/invalid|wrong|not-found|credential/.test(err.code)?'Correo o clave incorrectos.':err.code==='auth/too-many-requests'?'Demasiados intentos; espera unos minutos.':'No se pudo ingresar ('+err.code+').'}
+    $('lBtn').disabled=false};
+  auth.onAuthStateChanged(u=>{
+    unsubs.forEach(f=>f());unsubs=[];
+    if(!u){$('login').hidden=false;document.body.classList.remove('admin');S={maestro:null,tomas:[],excl:['MATERIAS PRIMAS']};render();return}
+    ADMIN=(u.email||'').toLowerCase()===ADMIN_EMAIL;EXCL_LOCAL=false;
+    document.body.classList.toggle('admin',ADMIN);$('login').hidden=true;$('lPass').value='';
+    $('who').textContent=`${u.email} · ${ADMIN?'Administrador':'Solo lectura'}`;
+    $('excNote').textContent=ADMIN?'':'Los grupos los define el administrador; si los cambias, el cambio es solo para tu vista.';
+    startListeners()});
+}
 render();
 
 /* ---------- PWA: instalación y modo offline ---------- */
