@@ -93,6 +93,7 @@ body:not(.admin) .adm{display:none!important}
 .pw{display:flex;gap:6px}.pw input{flex:1}
 .err{color:var(--org);font-size:14px;min-height:20px;margin:0}
 .who{font-size:13px;opacity:.9;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.syncres{margin-top:14px;background:light-dark(#ffffffd9,#0b1726b3);color:var(--ink);border-radius:12px;padding:12px 16px;font-size:14px}.syncres[hidden]{display:none}.syncres ul{margin:6px 0 0;padding-left:20px}
 .warn{border:2px solid var(--org);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:14px}
 .warn label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}.warn input{margin-top:4px;accent-color:var(--org)}
 .tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--org);color:#fff;margin-left:6px}
@@ -118,12 +119,15 @@ input[type=email],input[type=password]{font:16px Inter,sans-serif;min-height:44p
   <p class="sub" id="subt">Carga el maestro de códigos (Query Stock B2 y B7) y luego cada archivo de toma a medida que se realiza.</p>
   <div class="bar">
     <button class="btn pri adm" id="bTomas">+ Subir toma(s) de inventario</button>
+    <button class="btn adm" id="bSync" title="Revisa la carpeta de inventarios y carga solo los archivos nuevos">Sincronizar carpeta</button>
+    <button class="btn sm adm" id="bDir">Elegir carpeta</button>
     <button class="btn adm" id="bMaestro">Cargar / actualizar maestro</button>
     <button class="btn sm" id="bInstall" hidden>Instalar app</button>
     <button class="btn sm adm" id="bBackup">Descargar respaldo</button>
     <button class="btn sm adm" id="bRestore">Restaurar respaldo</button>
     <span class="status" id="mStatus"></span>
   </div>
+  <div class="syncres adm" id="syncRes" hidden></div>
   <input type="file" id="fMaestro" accept=".xlsx,.xls,.csv" hidden>
   <input type="file" id="fTomas" accept=".xlsx,.xls,.csv" multiple hidden>
   <input type="file" id="fRestore" accept=".json" hidden>
@@ -208,6 +212,7 @@ input[type=email],input[type=password]{font:16px Inter,sans-serif;min-height:44p
   <div class="prev" id="dlgPrev"></div>
   <p class="note" id="dlgStats"></p>
   <div class="bar" style="margin-top:4px;justify-content:flex-end">
+    <label class="note" id="dlgIgnWrap" hidden style="margin-right:auto;display:flex;gap:6px;align-items:center"><input type="checkbox" id="dlgIgn"> No volver a mostrar este archivo al sincronizar</label>
     <button class="btn sm" value="skip" id="dlgSkip">Omitir archivo</button>
     <button class="btn pri sm" value="ok" id="dlgOk" style="background:var(--ink);color:var(--bg);border-color:var(--ink)">Cargar toma</button>
   </div>
@@ -228,7 +233,7 @@ const fD=s=>{if(!s)return'–';const[y,m,d]=s.split('-');return `${d}/${m}/${y}`
 const num=v=>{if(v==null||v==='')return null;if(typeof v==='number')return v;let s=String(v).trim().replace(/\$|\s/g,'');if(/,\d{1,3}$/.test(s)&&s.includes('.'))s=s.replace(/\./g,'').replace(',','.');else if(/^-?\d+,\d+$/.test(s))s=s.replace(',','.');const n=Number(s);return isNaN(n)?null:n};
 const toast=m=>{const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2600)};
 
-let S={maestro:null,tomas:[],excl:['MATERIAS PRIMAS']};
+let S={maestro:null,tomas:[],excl:['MATERIAS PRIMAS']};let IGN=[];
 let ADMIN=false,EXCL_LOCAL=false,db=null,auth=null,unsubs=[];
 const tomaId=n=>String(n).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9._-]/g,'_').replace(/^\.+/,'_').slice(0,140)||('toma_'+Date.now());
 const saveExcl=()=>{if(ADMIN){db.doc('app/estado').set({excl:S.excl},{merge:true}).catch(e=>toast('No se pudo guardar: '+e.code))}else{if(!EXCL_LOCAL)toast('Este cambio es solo para tu vista');EXCL_LOCAL=true}};
@@ -306,18 +311,19 @@ function extractToma(rows,m){
 }
 
 const dateFromName=n=>{let m=n.match(/(\d{1,2})[._-](\d{1,2})[._-](\d{4})/);if(m)return`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;m=n.match(/(\d{4})[._-](\d{1,2})[._-](\d{1,2})/);if(m)return`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;return null};
+const tsDate=ms=>{if(!ms)return null;const d=new Date(ms);return`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 const today=()=>{const d=new Date();return`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 
 /* ---------- diálogo de confirmación por archivo ---------- */
-function confirmFile(file,wb){
+function confirmFile(file,wb,opts={}){
   return new Promise(resolve=>{
     const sheets=wb.SheetNames.map(n=>{const rows=rowsOf(wb.Sheets[n]);return{n,rows,m:analyzeSheet(rows,master())}}).filter(s=>s.m);
-    if(!sheets.length){toast(`"${file.name}": no encontré una columna de código.`);return resolve(null)}
+    if(!sheets.length){file._why='nocode';if(!opts.auto)toast(`"${file.name}": no encontré una columna de código.`);return resolve(null)}
     sheets.sort((a,b)=>((a.m.report?1:0)-(b.m.report?1:0))||((b.m.ii>=0)-(a.m.ii>=0))||(a.m.n-b.m.n));
     let cur=sheets[0];const m=()=>cur.m;let modoSel=null;
     const prevMap=new Map();for(const t of [...S.tomas].filter(t=>t.nombre!==file.name).sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.cargado.localeCompare(b.cargado)))for(const f of t.filas){const p=prevMap.get(f[0]);prevMap.set(f[0],{fecha:t.fecha,nombre:t.nombre,b:p&&t.modo==='suma'?[...new Set((p.b+'+'+f[5]).split('+'))].join('+'):f[5]})}
-    const fecha=dateFromName(file.name)||today();
-    $('dlgT').textContent='Confirmar toma: '+file.name;
+    const fecha=dateFromName(file.name)||tsDate(file.lastModified)||today();
+    $('dlgT').textContent=(opts.auto?'Revisar antes de cargar: ':'Confirmar toma: ')+file.name;
     $('dlgInfo').textContent='Revisa que las columnas detectadas sean las correctas. El conteo físico es obligatorio para calcular diferencias; sin él solo cuenta para cobertura.';
     const opt=(sel)=>`<option value="-1">— ninguna —</option>`+m().heads.map((h,k)=>`<option value="${k}" ${k===sel?'selected':''}>${esc(XLSX.utils.encode_col(k))}: ${esc(h||'(sin título)')}</option>`).join('');
     const draw=()=>{
@@ -347,8 +353,8 @@ function confirmFile(file,wb){
         const ws=wc.filter(r=>(r.st||0)>0);const m100=ws.filter(r=>r.ct/r.st<.1).length;
         if(ws.length>=5&&m100/ws.length>=.5){block=true;al.push(`<b>${fN(m100)} de ${fN(ws.length)} códigos quedan con diferencia cercana a −100%.</b> Revisa las columnas de stock y conteo.`)}}
       $('dlgAlert').innerHTML=al.length?`<div class="warn">${al.map(x=>`<span>${x}</span>`).join('')}${block?'<label><input type="checkbox" id="mForce"><span>Revisé y quiero cargarla igual</span></label>':''}</div>`:'';
-      $('dlgOk').disabled=block;if(block)$('mForce').onchange=e=>{$('dlgOk').disabled=!e.target.checked};
-      const ov=rows.filter(r=>prevMap.has(r.c));
+      cur.review=al.length>0;$('dlgOk').disabled=block;if(block)$('mForce').onchange=e=>{$('dlgOk').disabled=!e.target.checked};
+      const ov=rows.filter(r=>prevMap.has(r.c));if(ov.length)cur.review=true;
       if(!ov.length){$('dlgWarn').innerHTML='';cur.modo='reemplazo';return}
       const disj=ov.every(r=>{const pb=prevMap.get(r.c).b.split('+');return!r.b.some(x=>pb.includes(x))});
       const modo=modoSel||(disj?'suma':'reemplazo');cur.modo=modo;
@@ -361,8 +367,10 @@ function confirmFile(file,wb){
       document.querySelectorAll('[name=mModo]').forEach(x=>x.onchange=e=>{modoSel=e.target.value;cur.modo=modoSel});
     };
     draw();
-    const dlg=$('dlg');
-    dlg.onclose=()=>{if(dlg.returnValue==='ok'){resolve({id:tomaId(file.name),nombre:file.name,hoja:cur.n,fecha:$('mF').value||fecha,cargado:new Date().toISOString(),modo:cur.modo||'reemplazo',filas:cur.rows_.map(r=>[r.c,r.d,r.st,r.ct,r.co,r.b.join('+')])})}else resolve(null)};
+    const build=auto=>({id:tomaId(file.name),nombre:file.name,hoja:cur.n,fecha:$('mF').value||fecha,cargado:new Date().toISOString(),modo:cur.modo||'reemplazo',hash:opts.hash||null,auto,filas:cur.rows_.map(r=>[r.c,r.d,r.st,r.ct,r.co,r.b.join('+')])});
+    if(opts.auto&&!cur.review)return resolve(build(true));
+    const dlg=$('dlg');$('dlgIgnWrap').hidden=!opts.auto;$('dlgIgn').checked=false;
+    dlg.onclose=()=>{if(dlg.returnValue==='ok')resolve(build(false));else{if(opts.auto&&$('dlgIgn').checked)file._ignore=true;resolve(null)}};
     dlg.returnValue='';dlg.showModal();
   });
 }
@@ -560,7 +568,7 @@ async function writeMaestro(m){
 }
 async function writeToma(t){
   const filas=JSON.stringify(t.filas);if(filas.length>950000)throw new Error('El archivo '+t.nombre+' es demasiado grande para una sola toma; divídelo en dos.');
-  await db.collection('tomas').doc(t.id).set({nombre:t.nombre,hoja:t.hoja||'',fecha:t.fecha,cargado:t.cargado,modo:t.modo||'reemplazo',n:t.filas.length,filas});
+  await db.collection('tomas').doc(t.id).set({nombre:t.nombre,hoja:t.hoja||'',fecha:t.fecha,cargado:t.cargado,modo:t.modo||'reemplazo',hash:t.hash||null,n:t.filas.length,filas});
 }
 async function loadMaestro(meta){
   try{const c=JSON.parse(localStorage.getItem('tinv_maestro')||'null');if(c&&c.ver===meta.ver)return{...c.data,nombre:meta.nombre,cargado:meta.cargado,ver:meta.ver}}catch(e){}
@@ -571,11 +579,11 @@ async function loadMaestro(meta){
 }
 function startListeners(){
   unsubs.push(db.doc('app/estado').onSnapshot(async snap=>{const d=snap.data()||{};
-    if(ADMIN||!EXCL_LOCAL)S.excl=d.excl||['MATERIAS PRIMAS'];
+    if(ADMIN||!EXCL_LOCAL)S.excl=d.excl||['MATERIAS PRIMAS'];IGN=d.ignorados||[];
     if(!d.maestro)S.maestro=null;
     else if(!S.maestro||S.maestro.ver!==d.maestro.ver){$('mStatus').textContent='Cargando maestro…';try{S.maestro=await loadMaestro(d.maestro)}catch(e){toast('No se pudo leer el maestro: '+(e.code||e.message))}}
     render()},e=>toast('Sin permiso de lectura: '+e.code)));
-  unsubs.push(db.collection('tomas').onSnapshot(qs=>{S.tomas=qs.docs.map(doc=>{const x=doc.data();let filas=[];try{filas=JSON.parse(x.filas||'[]')}catch(e){}return{id:doc.id,nombre:x.nombre,hoja:x.hoja,fecha:x.fecha,cargado:x.cargado||'',modo:x.modo||'reemplazo',filas}});render()},e=>toast('Sin permiso de lectura: '+e.code)));
+  unsubs.push(db.collection('tomas').onSnapshot(qs=>{S.tomas=qs.docs.map(doc=>{const x=doc.data();let filas=[];try{filas=JSON.parse(x.filas||'[]')}catch(e){}return{id:doc.id,nombre:x.nombre,hoja:x.hoja,fecha:x.fecha,cargado:x.cargado||'',modo:x.modo||'reemplazo',hash:x.hash||null,filas}});render()},e=>toast('Sin permiso de lectura: '+e.code)));
 }
 
 /* ---------- cargas (solo administrador) ---------- */
@@ -586,6 +594,61 @@ $('bTomas').onclick=()=>{if(!S.maestro)toast('Primero carga el maestro de códig
 $('fTomas').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!ADMIN)return;let n=0;
   for(const f of files){try{const wb=await readWB(f);const t=await confirmFile(f,wb);if(t){await writeToma(t);n++}}catch(err){toast(err.code?'No se pudo guardar: '+err.code:(err.message||`No se pudo leer ${f.name}`))}}
   if(n)toast(`${n} toma(s) guardadas en línea`)};
+
+/* ---------- sincronizar carpeta (solo administrador) ---------- */
+const idbOp=(mode,fn)=>new Promise((res,rej)=>{const o=indexedDB.open('toma_inv',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');o.onerror=()=>rej(o.error);o.onsuccess=()=>{try{const tx=o.result.transaction('kv',mode);const r=fn(tx.objectStore('kv'));tx.oncomplete=()=>res(r&&r.result);tx.onerror=()=>rej(tx.error)}catch(e){rej(e)}}});
+const idbGet=k=>idbOp('readonly',st=>st.get(k)),idbSet=(k,v)=>idbOp('readwrite',st=>st.put(v,k));
+const sha=async buf=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',buf))].map(b=>b.toString(16).padStart(2,'0')).join('');
+async function getDir(pick){
+  let h=null;if(!pick){try{h=await idbGet('dir')}catch(e){}}
+  if(!h){h=await window.showDirectoryPicker({id:'tomas-inventario',mode:'read'});try{await idbSet('dir',h)}catch(e){}}
+  if(h.queryPermission&&await h.queryPermission({mode:'read'})!=='granted'&&await h.requestPermission({mode:'read'})!=='granted')throw new Error('No se dio permiso para leer la carpeta');
+  return h;
+}
+async function* walk(dir,path='',depth=0){for await(const e of dir.values()){if(e.kind==='file')yield{e,path:path+e.name};else if(e.kind==='directory'&&depth<2)yield* walk(e,path+e.name+'/',depth+1)}}
+let syncing=false;
+async function syncFolder(pick){
+  if(!ADMIN||syncing)return;
+  if(!('showDirectoryPicker'in window)){toast('Este navegador no puede leer carpetas: usa Chrome o Edge en el computador');return}
+  if(!S.maestro){toast('Primero carga el maestro de códigos');return}
+  let dir;try{dir=await getDir(pick)}catch(e){if(e.name!=='AbortError')toast(e.message||'No se pudo abrir la carpeta');return}
+  syncing=true;$('bSync').disabled=true;const box=$('syncRes');box.hidden=false;box.innerHTML=`Revisando la carpeta <b>${esc(dir.name)}</b>…`;
+  const res={nuevos:[],revisados:[],ya:[],omit:[],err:[]};
+  try{
+    const names=new Set(S.tomas.map(t=>t.nombre)),ids=new Set(S.tomas.map(t=>t.id)),hashes=new Set(S.tomas.map(t=>t.hash).filter(Boolean)),ign=new Set(IGN);
+    const seen=new Map(),cand=[];
+    for await(const{e,path}of walk(dir)){
+      if(!/\.(xlsx|xlsm|xls|csv)$/i.test(e.name)||/^~\$/.test(e.name))continue;
+      if(names.has(e.name)||ids.has(tomaId(e.name))){res.ya.push(path);continue}
+      try{const f=await e.getFile();const buf=await f.arrayBuffer();const h=await sha(buf);
+        if(hashes.has(h)){res.ya.push(path+' (mismo contenido que una toma ya cargada)');continue}
+        if(ign.has(h)){res.ya.push(path+' (marcado para no volver a mostrar)');continue}
+        const c={f,buf,h,path,fecha:dateFromName(f.name)||tsDate(f.lastModified)||today()};const o=seen.get(h);
+        if(!o)seen.set(h,c);else{const better=!!dateFromName(c.f.name)&&!dateFromName(o.f.name);seen.set(h,better?c:o);res.ya.push((better?o:c).path+' (copia con el mismo contenido que '+(better?c:o).path+')')}}
+      catch(err){res.err.push(path+': no se pudo leer (¿está abierto en Excel?)')}
+    }
+    cand.push(...seen.values());
+    cand.sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.f.name.localeCompare(b.f.name));
+    let i=0;
+    for(const c of cand){i++;box.innerHTML=`Sincronizando <b>${esc(dir.name)}</b>: archivo ${i} de ${cand.length}…`;
+      try{const wb=XLSX.read(new Uint8Array(c.buf),{type:'array',cellDates:true});
+        const t=await confirmFile(c.f,wb,{auto:true,hash:c.h});
+        if(!t){if(c.f._ignore){IGN=[...new Set([...IGN,c.h])];await db.doc('app/estado').set({ignorados:IGN},{merge:true})}
+          (c.f._why==='nocode'?res.omit:res.revisados).push(c.path+(c.f._why==='nocode'?' (no parece una toma: sin columna de códigos)':c.f._ignore?' (omitido; no se volverá a mostrar)':' (lo omitiste)'));continue}
+        await writeToma(t);if(!S.tomas.some(x=>x.id===t.id))S.tomas.push({...t});
+        (t.auto?res.nuevos:res.revisados).push(c.path+(t.auto?'':' (cargado después de revisar)'))}
+      catch(err){res.err.push(c.path+': '+(err.code||err.message))}
+    }
+  }finally{syncing=false;$('bSync').disabled=false}
+  const li=a=>a.length?`<ul>${a.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'';
+  const tot=res.nuevos.length+res.revisados.filter(x=>x.includes('cargado')).length;
+  box.innerHTML=`<b>Carpeta ${esc(dir.name)}:</b> ${fN(tot)} nueva(s) cargada(s) · ${fN(res.ya.length)} ya estaban · ${fN(res.revisados.filter(x=>!x.includes('cargado')).length)} omitida(s) en revisión · ${fN(res.omit.length+res.err.length)} con problemas
+    ${res.nuevos.length?'<div style="margin-top:6px">Cargadas automáticamente:</div>'+li(res.nuevos):''}${res.revisados.length?'<div style="margin-top:6px">Requirieron revisión:</div>'+li(res.revisados):''}${res.omit.length||res.err.length?'<div style="margin-top:6px">No cargadas:</div>'+li([...res.omit,...res.err]):''}
+    ${res.ya.length?`<details style="margin-top:6px"><summary class="note" style="cursor:pointer">Ver las ${fN(res.ya.length)} ya cargadas</summary>${li(res.ya)}</details>`:''}`;
+  toast(tot?`${tot} toma(s) nueva(s) cargadas`:'No hay tomas nuevas en la carpeta');
+}
+$('bSync').onclick=()=>syncFolder(false);
+$('bDir').onclick=()=>syncFolder(true);
 
 /* ---------- acceso ---------- */
 const cfg=window.FIREBASE_CONFIG,ADMIN_EMAIL=String(window.ADMIN_EMAIL||'').trim().toLowerCase();
