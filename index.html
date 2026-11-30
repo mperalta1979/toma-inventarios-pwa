@@ -92,6 +92,8 @@ body:not(.admin) .adm{display:none!important}
 .lcard input{width:100%}
 .pw{display:flex;gap:6px}.pw input{flex:1}
 .err{color:var(--org);font-size:14px;min-height:20px;margin:0}
+.who label{display:flex;gap:6px;align-items:center}.who input{min-height:36px;font-size:14px}
+#perForm[hidden]{display:none}
 .who{font-size:13px;opacity:.9;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
 .syncres{margin-top:14px;background:light-dark(#ffffffd9,#0b1726b3);color:var(--ink);border-radius:12px;padding:12px 16px;font-size:14px}.syncres[hidden]{display:none}.syncres ul{margin:6px 0 0;padding-left:20px}
 .warn{border:2px solid var(--org);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:14px}
@@ -116,6 +118,8 @@ input[type=email],input[type=password]{font:16px Inter,sans-serif;min-height:44p
 <header class="band top"><div class="wrap">
   <h1 id="titulo">Control de toma de inventarios</h1>
   <div class="who"><span id="who"></span><button class="btn sm" id="bSalir" type="button">Salir</button></div>
+  <div class="who"><span id="perTxt"></span><button class="btn sm adm" id="perEdit" type="button">Cambiar período</button></div>
+  <div class="who adm" id="perForm" hidden><label>Inicio del período <input type="date" id="perIni"></label><label>Nombre <input type="text" id="perNom" placeholder="Ej. Inventario 2027"></label><button class="btn sm" id="perSave" type="button">Guardar período</button><button class="btn sm" id="perCancel" type="button">Cancelar</button></div>
   <p class="sub" id="subt">Carga el maestro de códigos (Query Stock B2 y B7) y luego cada archivo de toma a medida que se realiza.</p>
   <div class="bar">
     <button class="btn pri adm" id="bTomas">+ Subir toma(s) de inventario</button>
@@ -199,6 +203,7 @@ input[type=email],input[type=password]{font:16px Inter,sans-serif;min-height:44p
 
   <div id="t-tomas" hidden>
     <div class="scroll"><table class="stack" id="tTomas"></table></div>
+    <div id="tAnt"></div>
     <details style="margin-top:18px"><summary class="note" style="cursor:pointer">Códigos de las tomas que quedan fuera del control (inactivos, no existen en el maestro o de grupos desmarcados)</summary><div class="scroll"><table class="stack" id="tFuera"></table></div></details>
   </div>
 </div></section>
@@ -321,7 +326,7 @@ function confirmFile(file,wb,opts={}){
     if(!sheets.length){file._why='nocode';if(!opts.auto)toast(`"${file.name}": no encontré una columna de código.`);return resolve(null)}
     sheets.sort((a,b)=>((a.m.report?1:0)-(b.m.report?1:0))||((b.m.ii>=0)-(a.m.ii>=0))||(a.m.n-b.m.n));
     let cur=sheets[0];const m=()=>cur.m;let modoSel=null;
-    const prevMap=new Map();for(const t of [...S.tomas].filter(t=>t.nombre!==file.name).sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.cargado.localeCompare(b.cargado)))for(const f of t.filas){const p=prevMap.get(f[0]);prevMap.set(f[0],{fecha:t.fecha,nombre:t.nombre,b:p&&t.modo==='suma'?[...new Set((p.b+'+'+f[5]).split('+'))].join('+'):f[5]})}
+    const prevMap=new Map();for(const t of [...S.tomas].filter(t=>t.nombre!==file.name&&(!S.periodo||!S.periodo.inicio||t.fecha>=S.periodo.inicio)).sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.cargado.localeCompare(b.cargado)))for(const f of t.filas){const p=prevMap.get(f[0]);prevMap.set(f[0],{fecha:t.fecha,nombre:t.nombre,b:p&&t.modo==='suma'?[...new Set((p.b+'+'+f[5]).split('+'))].join('+'):f[5]})}
     const fecha=dateFromName(file.name)||tsDate(file.lastModified)||today();
     $('dlgT').textContent=(opts.auto?'Revisar antes de cargar: ':'Confirmar toma: ')+file.name;
     $('dlgInfo').textContent='Revisa que las columnas detectadas sean las correctas. El conteo físico es obligatorio para calcular diferencias; sin él solo cuenta para cobertura.';
@@ -347,6 +352,8 @@ function confirmFile(file,wb,opts={}){
       const al=[];let block=false;
       if(cur.m.report){block=true;al.push(`<b>Esta hoja es el informe de stock del sistema (${fN(rows.length)} códigos), no una toma.</b> Si la cargas, todos esos códigos quedarán como tomados. Elige la hoja de conteo en "Hoja".`)}
       const wc=rows.filter(r=>r.ct!=null);
+      const fIni=S.periodo&&S.periodo.inicio,fSel=($('mF')&&$('mF').value)||fecha;
+      if(fIni&&fSel<fIni)al.push(`La fecha de esta toma (${fD(fSel)}) es anterior al inicio del período (${fD(fIni)}): se guardará, pero no contará en la cobertura actual.`);
       if(cur.m.ii<0)al.push('Esta hoja no tiene columna de conteo: solo suma cobertura y no cambia las diferencias de tomas anteriores.');
       else if(wc.length>=5){const fr=new Map();wc.forEach(r=>fr.set(r.ct,(fr.get(r.ct)||0)+1));const[v,n]=[...fr.entries()].sort((a,b)=>b[1]-a[1])[0];
         if(n/wc.length>=.8){block=true;al.push(`<b>El ${fP(n/wc.length)} de los conteos vale ${fN(v,2)}.</b> Parece que "Conteo físico" no es la columna correcta; revísala.`)}
@@ -390,7 +397,9 @@ function compute(){
   const M=master();const excl=new Set(S.excl);
   const uni=[...M.map.values()].filter(x=>!excl.has(x.g));
   const uniSet=new Set(uni.map(x=>x.c));
-  const tomas=[...S.tomas].sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.cargado.localeCompare(b.cargado));
+  const ini=S.periodo&&S.periodo.inicio;
+  const tomas=S.tomas.filter(t=>!ini||t.fecha>=ini).sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.cargado.localeCompare(b.cargado));
+  const antiguas=S.tomas.filter(t=>ini&&t.fecha<ini).sort((a,b)=>b.fecha.localeCompare(a.fecha));
   const last=new Map(),first=new Map(),times=new Map(),fuera=new Map();
   const perToma=new Map();
   for(const t of tomas){let nuevos=0,enU=0;
@@ -418,7 +427,7 @@ function compute(){
   const firstArr=[...first.values()];
   const firstCS=[...first.entries()].filter(([c])=>csSet.has(c)).map(e=>e[1]);
   const tl=fechas.map(f=>({f,n:firstArr.filter(x=>x<=f).length,ncs:firstCS.filter(x=>x<=f).length}));
-  return{totCS:csSet.size,tomCS:det.filter(x=>x.cs).length,M,uni,det,G:[...G.values()],tomas,perToma,fuera:[...fuera.values()],tl,fechas,first};
+  return{antiguas,totCS:csSet.size,tomCS:det.filter(x=>x.cs).length,M,uni,det,G:[...G.values()],tomas,perToma,fuera:[...fuera.values()],tl,fechas,first};
 }
 
 /* ---------- render ---------- */
@@ -528,14 +537,20 @@ function renderPend(){
 }
 $('pGrupo').onchange=renderPend;$('pStock').onchange=renderPend;$('pBus').oninput=renderPend;
 
+function renderPer(){
+  const p=S.periodo;$('perTxt').innerHTML=p&&p.inicio?`Período: <b>${esc(p.nombre||'Inventario')}</b> · desde ${fD(p.inicio)}`:'Período: <b>sin definir</b> (cuentan todas las tomas)';
+}
 function renderTomas(){
+  renderPer();
   const ts=[...R.tomas].reverse();
   $('tTomas').innerHTML=`<thead><tr><th>Fecha</th><th>Archivo</th><th class="n">Códigos</th><th class="n">En control</th><th class="n">Nuevos</th><th class="n">Dif. $ neta</th><th></th></tr></thead><tbody>${ts.map(t=>{const p=R.perToma.get(t.id)||{};const v=t.filas.reduce((s,f)=>s+(f[2]!=null&&f[3]!=null&&f[4]!=null?(f[3]-f[2])*f[4]:0),0);
     return`<tr><td>${fD(t.fecha)}</td><td>${esc(t.nombre)}${t.modo==='suma'?'<span class="tag">Complemento</span>':''}<div class="note">hoja ${esc(t.hoja)}</div></td><td class="n">${fN(t.filas.length)}</td><td class="n">${fN(p.enU)}</td><td class="n">${fN(p.nuevos)}</td><td class="n ${v<0?'neg':''}">${f$(v)}</td><td><button class="btn sm adm" data-del="${esc(t.id)}">Quitar</button></td></tr>`}).join('')||'<tr><td colspan="7"><div class="empty">Aún no hay tomas. Usa "Subir toma(s) de inventario".</div></td></tr>'}</tbody>`;
+  const an=R.antiguas;
+  $('tAnt').innerHTML=an.length?`<details style="margin-top:14px"><summary class="note" style="cursor:pointer">Tomas de períodos anteriores (${fN(an.length)}): guardadas, no cuentan en el período actual</summary><div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Archivo</th><th class="n">Códigos</th><th></th></tr></thead><tbody>${an.map(t=>`<tr><td>${fD(t.fecha)}</td><td>${esc(t.nombre)}</td><td class="n">${fN(t.filas.length)}</td><td><button class="btn sm adm" data-del="${esc(t.id)}">Quitar</button></td></tr>`).join('')}</tbody></table></div></details>`:'';
   $('tFuera').innerHTML=`<thead><tr><th>Código</th><th>Producto</th><th>Motivo</th><th>Archivo</th></tr></thead><tbody>${R.fuera.map(x=>`<tr><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.why)}</td><td>${esc(x.t)}</td></tr>`).join('')||'<tr><td colspan="4" class="note">Ninguno.</td></tr>'}</tbody>`;
 }
 let pendingDel=null;
-$('tTomas').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;const id=b.dataset.del;
+$('t-tomas').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;const id=b.dataset.del;
   if(pendingDel!==id){pendingDel=id;b.textContent='¿Confirmar?';b.style.color='var(--org)';setTimeout(()=>{if(pendingDel===id){pendingDel=null;renderTomas()}},3000);return}
   pendingDel=null;db.collection('tomas').doc(id).delete().then(()=>toast('Toma eliminada')).catch(e=>toast('No se pudo eliminar: '+e.code))});
 
@@ -579,7 +594,7 @@ async function loadMaestro(meta){
 }
 function startListeners(){
   unsubs.push(db.doc('app/estado').onSnapshot(async snap=>{const d=snap.data()||{};
-    if(ADMIN||!EXCL_LOCAL)S.excl=d.excl||['MATERIAS PRIMAS'];IGN=d.ignorados||[];
+    if(ADMIN||!EXCL_LOCAL)S.excl=d.excl||['MATERIAS PRIMAS'];IGN=d.ignorados||[];S.periodo=d.periodo||null;
     if(!d.maestro)S.maestro=null;
     else if(!S.maestro||S.maestro.ver!==d.maestro.ver){$('mStatus').textContent='Cargando maestro…';try{S.maestro=await loadMaestro(d.maestro)}catch(e){toast('No se pudo leer el maestro: '+(e.code||e.message))}}
     render()},e=>toast('Sin permiso de lectura: '+e.code)));
@@ -605,28 +620,42 @@ async function getDir(pick){
   if(h.queryPermission&&await h.queryPermission({mode:'read'})!=='granted'&&await h.requestPermission({mode:'read'})!=='granted')throw new Error('No se dio permiso para leer la carpeta');
   return h;
 }
-async function* walk(dir,path='',depth=0){for await(const e of dir.values()){if(e.kind==='file')yield{e,path:path+e.name};else if(e.kind==='directory'&&depth<2)yield* walk(e,path+e.name+'/',depth+1)}}
+async function* walk(dir,ini,path='',depth=0,yr=null){
+  const iy=+ini.slice(0,4),im=+ini.slice(5,7);
+  for await(const e of dir.values()){
+    if(e.kind==='file'){yield{e,path:path+e.name};continue}
+    if(e.kind!=='directory'||depth>=5)continue;
+    let y=yr;const my=e.name.trim().match(/^(\d{4})$/);if(my){y=+my[1];if(y<iy){walk.old++;continue}}
+    const mm=e.name.trim().match(/^(\d{1,2})\s*[_\-. ]/);if(mm&&y===iy&&+mm[1]<im){walk.old++;continue}
+    yield* walk(e,ini,path+e.name+'/',depth+1,y);
+  }
+}
 let syncing=false;
 async function syncFolder(pick){
   if(!ADMIN||syncing)return;
   if(!('showDirectoryPicker'in window)){toast('Este navegador no puede leer carpetas: usa Chrome o Edge en el computador');return}
   if(!S.maestro){toast('Primero carga el maestro de códigos');return}
+  if(!S.periodo||!S.periodo.inicio){toast('Antes de sincronizar, define el inicio del período');$('perEdit').click();return}
+  const ini=S.periodo.inicio;
   let dir;try{dir=await getDir(pick)}catch(e){if(e.name!=='AbortError')toast(e.message||'No se pudo abrir la carpeta');return}
   syncing=true;$('bSync').disabled=true;const box=$('syncRes');box.hidden=false;box.innerHTML=`Revisando la carpeta <b>${esc(dir.name)}</b>…`;
   const res={nuevos:[],revisados:[],ya:[],omit:[],err:[]};
   try{
     const names=new Set(S.tomas.map(t=>t.nombre)),ids=new Set(S.tomas.map(t=>t.id)),hashes=new Set(S.tomas.map(t=>t.hash).filter(Boolean)),ign=new Set(IGN);
     const seen=new Map(),cand=[];
-    for await(const{e,path}of walk(dir)){
+    walk.old=0;let antig=0;
+    for await(const{e,path}of walk(dir,ini)){
       if(!/\.(xlsx|xlsm|xls|csv)$/i.test(e.name)||/^~\$/.test(e.name))continue;
+      const fn=dateFromName(e.name);if(fn&&fn<ini){antig++;continue}
       if(names.has(e.name)||ids.has(tomaId(e.name))){res.ya.push(path);continue}
-      try{const f=await e.getFile();const buf=await f.arrayBuffer();const h=await sha(buf);
+      try{const f=await e.getFile();if(!fn&&tsDate(f.lastModified)<ini){antig++;continue}const buf=await f.arrayBuffer();const h=await sha(buf);
         if(hashes.has(h)){res.ya.push(path+' (mismo contenido que una toma ya cargada)');continue}
         if(ign.has(h)){res.ya.push(path+' (marcado para no volver a mostrar)');continue}
         const c={f,buf,h,path,fecha:dateFromName(f.name)||tsDate(f.lastModified)||today()};const o=seen.get(h);
         if(!o)seen.set(h,c);else{const better=!!dateFromName(c.f.name)&&!dateFromName(o.f.name);seen.set(h,better?c:o);res.ya.push((better?o:c).path+' (copia con el mismo contenido que '+(better?c:o).path+')')}}
       catch(err){res.err.push(path+': no se pudo leer (¿está abierto en Excel?)')}
     }
+    res.antig=antig;res.oldDirs=walk.old;
     cand.push(...seen.values());
     cand.sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.f.name.localeCompare(b.f.name));
     let i=0;
@@ -642,11 +671,17 @@ async function syncFolder(pick){
   }finally{syncing=false;$('bSync').disabled=false}
   const li=a=>a.length?`<ul>${a.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'';
   const tot=res.nuevos.length+res.revisados.filter(x=>x.includes('cargado')).length;
-  box.innerHTML=`<b>Carpeta ${esc(dir.name)}:</b> ${fN(tot)} nueva(s) cargada(s) · ${fN(res.ya.length)} ya estaban · ${fN(res.revisados.filter(x=>!x.includes('cargado')).length)} omitida(s) en revisión · ${fN(res.omit.length+res.err.length)} con problemas
+  box.innerHTML=`<b>Carpeta ${esc(dir.name)}:</b> ${fN(tot)} nueva(s) cargada(s) · ${fN(res.ya.length)} ya estaban · ${fN(res.revisados.filter(x=>!x.includes('cargado')).length)} omitida(s) en revisión · ${fN(res.omit.length+res.err.length)} con problemas<div class="note">Período desde ${fD(ini)}: se ignoraron ${fN(res.antig||0)} archivo(s) y ${fN(res.oldDirs||0)} carpeta(s) anteriores.</div>
     ${res.nuevos.length?'<div style="margin-top:6px">Cargadas automáticamente:</div>'+li(res.nuevos):''}${res.revisados.length?'<div style="margin-top:6px">Requirieron revisión:</div>'+li(res.revisados):''}${res.omit.length||res.err.length?'<div style="margin-top:6px">No cargadas:</div>'+li([...res.omit,...res.err]):''}
     ${res.ya.length?`<details style="margin-top:6px"><summary class="note" style="cursor:pointer">Ver las ${fN(res.ya.length)} ya cargadas</summary>${li(res.ya)}</details>`:''}`;
   toast(tot?`${tot} toma(s) nueva(s) cargadas`:'No hay tomas nuevas en la carpeta');
 }
+$('perEdit').onclick=()=>{const p=S.periodo||{};const d=new Date();$('perIni').value=p.inicio||`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-01`;$('perNom').value=p.nombre||'';$('perForm').hidden=false};
+$('perCancel').onclick=()=>{$('perForm').hidden=true};
+$('perSave').onclick=async()=>{const ini=$('perIni').value;if(!ini){toast('Elige la fecha de inicio');return}
+  const [y,m]=ini.split('-');const meses=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+  let nombre=$('perNom').value.trim();if(!nombre||(/^Inventario desde /.test(nombre)&&ini!==(S.periodo||{}).inicio))nombre=`Inventario desde ${meses[+m-1]} ${y}`;
+  try{await db.doc('app/estado').set({periodo:{inicio:ini,nombre}},{merge:true});$('perForm').hidden=true;toast('Período guardado para todos')}catch(e){toast('No se pudo guardar: '+e.code)}};
 $('bSync').onclick=()=>syncFolder(false);
 $('bDir').onclick=()=>syncFolder(true);
 
