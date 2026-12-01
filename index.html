@@ -312,6 +312,8 @@ function extractToma(rows,m){
     const bl=bod||'B2';if(!o.b.includes(bl))o.b.push(bl);
     agg.set(c,o);
   }
+  // celda vacía = 0 (igual que Excel) cuando la hoja tiene columna de stock y de conteo
+  if(m.is>=0&&m.ii>=0)for(const o of agg.values()){if(o.st==null&&o.ct!=null){o.st=0;o.stV=1}if(o.ct==null&&o.st!=null){o.ct=0;o.ctV=1}}
   return[...agg.values()];
 }
 
@@ -347,7 +349,8 @@ function confirmFile(file,wb,opts={}){
       const rows=extractToma(cur.rows,cur.m);const M=master();
       const enM=rows.filter(r=>M.map.has(r.c)).length;
       $('dlgPrev').innerHTML=`<table><thead><tr><th>Código</th><th>Producto</th><th>Bod.</th><th class="n">Stock</th><th class="n">Conteo</th><th class="n">Dif</th></tr></thead><tbody>${rows.slice(0,8).map(r=>`<tr><td>${esc(r.c)}</td><td>${esc(r.d)}</td><td>${esc(r.b.join('+'))}</td><td class="n">${fN(r.st,2)}</td><td class="n">${fN(r.ct,2)}</td><td class="n">${r.st!=null&&r.ct!=null?fN(r.ct-r.st,2):'–'}</td></tr>`).join('')}</tbody></table>`;
-      $('dlgStats').textContent=`${rows.length} códigos únicos en la hoja · ${M.map.size?enM+' activos en el maestro':'(sin maestro cargado)'}${cur.m.ii<0?' · sin columna de conteo':''}`;
+      const stV=rows.filter(r=>r.stV).length,ctV=rows.filter(r=>r.ctV).length,netF=rows.reduce((t,r)=>t+(r.st!=null&&r.ct!=null&&r.co!=null?(r.ct-r.st)*r.co:0),0);
+      $('dlgStats').textContent=`Diferencia neta del archivo: ${f$(netF)}${stV?` · ${stV} con stock vacío tomado como 0`:''}${ctV?` · ${ctV} con conteo vacío tomado como 0`:''} · ${rows.length} códigos únicos en la hoja · ${M.map.size?enM+' activos en el maestro':'(sin maestro cargado)'}${cur.m.ii<0?' · sin columna de conteo':''}`;
       cur.rows_=rows;
       const al=[];let block=false;
       if(cur.m.report){block=true;al.push(`<b>Esta hoja es el informe de stock del sistema (${fN(rows.length)} códigos), no una toma.</b> Si la cargas, todos esos códigos quedarán como tomados. Elige la hoja de conteo en "Hoja".`)}

@@ -1,6 +1,6 @@
 // Service worker — Control Toma de Inventarios (versión en línea)
 // Cambia VERSION cada vez que subas una nueva versión de index.html
-const VERSION = 'toma-inv-online-v4';
+const VERSION = 'toma-inv-online-v5';
 const CORE = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-180.png'];
 const CDN = [
   'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
